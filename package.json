@@ -1,0 +1,22 @@
+{
+  "name": "nextwave-ai-academy-mcp",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Production-ready MCP server for the NextWave AI Academy website.",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "keywords": [
+    "mcp",
+    "chatgpt",
+    "connector",
+    "nextwave-ai-academy"
+  ],
+  "license": "UNLICENSED"
+}

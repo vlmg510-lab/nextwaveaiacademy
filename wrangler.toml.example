@@ -1,0 +1,13 @@
+name = "nextwave-ai-academy-mcp"
+main = "src/worker.js"
+compatibility_date = "2026-06-07"
+
+[vars]
+NODE_ENV = "production"
+LOG_LEVEL = "info"
+ALLOWED_ORIGINS = "https://chatgpt.com,https://chat.openai.com"
+
+# Set secrets with:
+# wrangler secret put MCP_API_KEY
+# wrangler secret put NEXTWAVE_API_KEY
+# wrangler secret put NEXTWAVE_API_BASE_URL
