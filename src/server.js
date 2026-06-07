@@ -1,7 +1,10 @@
 import http from "node:http";
+import { loadEnvFile } from "./loadEnvFile.js";
 import { createMcpHandler } from "./mcpHandler.js";
 import { loadConfig } from "./config.js";
 import { createLogger } from "./logger.js";
+
+loadEnvFile();
 
 const config = loadConfig();
 const logger = createLogger(config);

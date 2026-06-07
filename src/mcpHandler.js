@@ -1,7 +1,7 @@
 import { loadConfig } from "./config.js";
 import { createLogger } from "./logger.js";
 import { createNextwaveClient } from "./nextwaveClient.js";
-import { createToolRouter, toolDefinitions } from "./tools.js";
+import { createToolRouter, toolDefinitions, chatgptDevNoAuthToolDefinitions, chatgptDevNoAuthToolNames } from "./tools.js";
 import { HttpError, ToolInputError, UpstreamError } from "./errors.js";
 
 const SERVER_INFO = {
@@ -43,10 +43,10 @@ export function createMcpHandler({ env = process.env, fetchImpl = fetch } = {}) 
         throw new HttpError(405, "method_not_allowed", "Use POST for the /mcp endpoint.");
       }
 
-      requireAuthentication(request, config);
-
       const rpcRequest = await parseJson(request);
-      const rpcResponse = await handleRpc(rpcRequest, toolRouter, logger);
+      const auth = getAuthentication(request, config);
+      enforceHttpAuthentication(rpcRequest, auth, config);
+      const rpcResponse = await handleRpc(rpcRequest, toolRouter, logger, auth, config);
 
       logger.info("MCP request handled", {
         request_id: requestId,
@@ -67,7 +67,7 @@ export function createMcpHandler({ env = process.env, fetchImpl = fetch } = {}) 
   };
 }
 
-async function handleRpc(rpcRequest, toolRouter, logger) {
+async function handleRpc(rpcRequest, toolRouter, logger, auth, config) {
   if (!rpcRequest || rpcRequest.jsonrpc !== "2.0" || typeof rpcRequest.method !== "string") {
     return rpcError(rpcRequest?.id ?? null, -32600, "Invalid JSON-RPC request.");
   }
@@ -85,7 +85,9 @@ async function handleRpc(rpcRequest, toolRouter, logger) {
       case "notifications/initialized":
         return rpcResult(rpcRequest.id ?? null, {});
       case "tools/list":
-        return rpcResult(rpcRequest.id, { tools: toolDefinitions });
+        return rpcResult(rpcRequest.id, {
+          tools: auth.authenticated ? toolDefinitions : chatgptDevNoAuthToolDefinitions
+        });
       case "tools/call": {
         const name = rpcRequest.params?.name;
         const args = rpcRequest.params?.arguments || {};
@@ -93,8 +95,12 @@ async function handleRpc(rpcRequest, toolRouter, logger) {
           return rpcError(rpcRequest.id, -32602, "Tool name is required.");
         }
 
+        enforceToolAuthentication(name, auth, config);
+
         logger.info("Calling MCP tool", { tool: name });
-        const structuredContent = await toolRouter.callTool(name, args);
+        const structuredContent = await toolRouter.callTool(name, args, {
+          demoOnly: !auth.authenticated && config.allowChatgptDevNoAuth
+        });
 
         return rpcResult(rpcRequest.id, {
           content: [
@@ -118,22 +124,76 @@ async function handleRpc(rpcRequest, toolRouter, logger) {
       return rpcError(rpcRequest.id, -32001, error.message, error.details);
     }
 
+    if (error instanceof HttpError) {
+      return rpcError(rpcRequest.id, -32003, error.message, {
+        code: error.code,
+        status: error.status,
+        ...error.details
+      });
+    }
+
     return rpcError(rpcRequest.id, -32603, "Internal server error.");
   }
 }
 
-function requireAuthentication(request, config) {
-  if (!config.mcpApiKey) {
-    throw new HttpError(500, "missing_mcp_api_key", "MCP_API_KEY is not configured.");
-  }
-
+function getAuthentication(request, config) {
   const authorization = request.headers.get("authorization") || "";
   const apiKeyHeader = request.headers.get("x-api-key") || "";
   const bearer = authorization.toLowerCase().startsWith("bearer ")
     ? authorization.slice(7).trim()
     : "";
 
-  if (!timingSafeEqual(bearer || apiKeyHeader, config.mcpApiKey)) {
+  return {
+    authenticated: Boolean(config.mcpApiKey) && timingSafeEqual(bearer || apiKeyHeader, config.mcpApiKey),
+    usedApiKeyHeader: Boolean(apiKeyHeader),
+    usedBearer: Boolean(bearer)
+  };
+}
+
+function enforceHttpAuthentication(rpcRequest, auth, config) {
+  if (auth.authenticated) return;
+
+  if (!config.mcpApiKey) {
+    throw new HttpError(500, "missing_mcp_api_key", "MCP_API_KEY is not configured.");
+  }
+
+  if (config.allowChatgptDevNoAuth && isChatgptDevNoAuthHandshake(rpcRequest)) {
+    return;
+  }
+
+  if (config.allowChatgptDevNoAuth && rpcRequest?.method === "tools/call") {
+    return;
+  }
+
+  throw new HttpError(401, "unauthorized", "Invalid or missing MCP API key.");
+}
+
+function enforceToolAuthentication(toolName, auth, config) {
+  if (auth.authenticated) return;
+
+  if (config.allowChatgptDevNoAuth && chatgptDevNoAuthToolNames.has(toolName)) {
+    return;
+  }
+
+  if (toolName === "create_follow_up_task") {
+    throw new HttpError(401, "write_tool_requires_api_key", "create_follow_up_task requires x-api-key authentication.");
+  }
+
+  throw new HttpError(401, "tool_requires_api_key", `${toolName} requires x-api-key authentication.`);
+}
+
+function isChatgptDevNoAuthHandshake(rpcRequest) {
+  return [
+    "initialize",
+    "notifications/initialized",
+    "tools/list"
+  ].includes(rpcRequest?.method);
+}
+
+function requireAuthentication(request, config) {
+  const auth = getAuthentication(request, config);
+
+  if (!auth.authenticated) {
     throw new HttpError(401, "unauthorized", "Invalid or missing MCP API key.");
   }
 }

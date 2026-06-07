@@ -74,9 +74,19 @@ export const toolDefinitions = [
   }
 ];
 
+export const chatgptDevNoAuthToolNames = new Set([
+  "search_products",
+  "search_course_modules",
+  "generate_customer_summary"
+]);
+
+export const chatgptDevNoAuthToolDefinitions = toolDefinitions.filter((tool) => (
+  chatgptDevNoAuthToolNames.has(tool.name)
+));
+
 export function createToolRouter(client) {
   return {
-    async callTool(name, rawInput = {}) {
+    async callTool(name, rawInput = {}, options = {}) {
       switch (name) {
         case "search_customers":
           return normalizeSearchResult(await client.searchCustomers(validateObject(rawInput, searchSchema)));
@@ -90,8 +100,14 @@ export function createToolRouter(client) {
           return normalizeSearchResult(await client.searchCourseModules(validateObject(rawInput, searchSchema)));
         case "create_follow_up_task":
           return normalizeTaskResult(await client.createFollowUpTask(validateObject(rawInput, createFollowUpTaskSchema)));
-        case "generate_customer_summary":
-          return generateCustomerSummary(await client.getCustomerSummaryData(validateObject(rawInput, customerSummarySchema).customer_id));
+        case "generate_customer_summary": {
+          const input = validateObject(rawInput, customerSummarySchema);
+          if (options.demoOnly) {
+            return generateDemoCustomerSummary(input.customer_id);
+          }
+
+          return generateCustomerSummary(await client.getCustomerSummaryData(input.customer_id));
+        }
         default:
           throw new Error(`Unknown tool: ${name}`);
       }
@@ -160,4 +176,40 @@ function deriveRiskFlags(customer, orders, enrollments, activity) {
   if (enrollments.some((enrollment) => enrollment.progress_percent !== undefined && enrollment.progress_percent < 20)) flags.push("Low course progress detected.");
   if (activity.length === 0) flags.push("No recent activity available.");
   return flags;
+}
+
+function generateDemoCustomerSummary(customerId) {
+  return generateCustomerSummary({
+    customer: {
+      id: customerId,
+      name: "Demo Customer",
+      email: "demo.customer@example.com",
+      status: "demo"
+    },
+    orders: [
+      {
+        id: "demo_order_001",
+        status: "paid",
+        payment_status: "paid",
+        amount_total: 499,
+        product_name: "NextWave AI Academy Demo Enrollment"
+      }
+    ],
+    enrollments: [
+      {
+        id: "demo_enrollment_001",
+        status: "active",
+        course_name: "AI Foundations Demo Course",
+        progress_percent: 64
+      }
+    ],
+    activity: [
+      {
+        id: "demo_activity_001",
+        type: "course_progress",
+        description: "Completed the demo course module.",
+        occurred_at: "2026-01-01T00:00:00.000Z"
+      }
+    ]
+  });
 }

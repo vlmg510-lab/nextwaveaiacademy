@@ -9,6 +9,7 @@ export function loadConfig(env = process.env) {
     host: env.HOST || "0.0.0.0",
     nodeEnv: env.NODE_ENV || "development",
     logLevel: env.LOG_LEVEL || "info",
+    allowChatgptDevNoAuth: env.ALLOW_CHATGPT_DEV_NO_AUTH === "true",
     allowedOrigins: parseCsv(env.ALLOWED_ORIGINS || "https://chatgpt.com,https://chat.openai.com")
   };
 }
