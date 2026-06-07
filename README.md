@@ -64,6 +64,8 @@ ALLOW_CHATGPT_DEV_NO_AUTH=true
 
 When enabled, unauthenticated requests can initialize the connector, list only safe tools, call `search_products`, call `search_course_modules`, and call `generate_customer_summary` with demo data only. Write tools, including `create_follow_up_task`, still require `x-api-key`.
 
+If `NEXTWAVE_API_BASE_URL` and `NEXTWAVE_API_KEY` are not configured yet, the server falls back to local demo data for `search_products`, `search_course_modules`, and `generate_customer_summary`. This keeps ChatGPT connector testing useful before the real NextWave backend is connected.
+
 Expected backend routes:
 
 ```text

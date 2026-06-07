@@ -1,6 +1,9 @@
 import { UpstreamError } from "./errors.js";
+import { demoCourseModules, demoProducts, getDemoCustomerSummaryData, searchDemoCollection } from "./demoData.js";
 
 export function createNextwaveClient(config, logger, fetchImpl = fetch) {
+  const isConfigured = Boolean(config.nextwaveApiBaseUrl && config.nextwaveApiKey);
+
   async function request(method, path, { query, body } = {}) {
     ensureConfigured(config);
 
@@ -52,10 +55,31 @@ export function createNextwaveClient(config, logger, fetchImpl = fetch) {
     searchCustomers: (input) => request("GET", "/customers/search", { query: input }),
     searchLeads: (input) => request("GET", "/leads/search", { query: input }),
     searchOrders: (input) => request("GET", "/orders/search", { query: input }),
-    searchProducts: (input) => request("GET", "/products/search", { query: input }),
-    searchCourseModules: (input) => request("GET", "/course-modules/search", { query: input }),
+    searchProducts: (input) => {
+      if (!isConfigured) {
+        logger.info("Using demo product data because NextWave API is not configured");
+        return searchDemoCollection(demoProducts, input, ["id", "name", "type", "description", "billing"]);
+      }
+
+      return request("GET", "/products/search", { query: input });
+    },
+    searchCourseModules: (input) => {
+      if (!isConfigured) {
+        logger.info("Using demo course module data because NextWave API is not configured");
+        return searchDemoCollection(demoCourseModules, input, ["id", "title", "level", "description", "status"]);
+      }
+
+      return request("GET", "/course-modules/search", { query: input });
+    },
     createFollowUpTask: (input) => request("POST", "/follow-up-tasks", { body: input }),
-    getCustomerSummaryData: (customerId) => request("GET", `/customers/${encodeURIComponent(customerId)}/summary`)
+    getCustomerSummaryData: (customerId) => {
+      if (!isConfigured) {
+        logger.info("Using demo customer summary data because NextWave API is not configured");
+        return getDemoCustomerSummaryData(customerId);
+      }
+
+      return request("GET", `/customers/${encodeURIComponent(customerId)}/summary`);
+    }
   };
 }
 

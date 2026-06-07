@@ -14,6 +14,12 @@ const devNoAuthEnv = {
   ALLOW_CHATGPT_DEV_NO_AUTH: "true"
 };
 
+const devNoAuthWithoutApiEnv = {
+  MCP_API_KEY: "test-secret",
+  LOG_LEVEL: "error",
+  ALLOW_CHATGPT_DEV_NO_AUTH: "true"
+};
+
 test("health endpoint does not require authentication", async () => {
   const handler = createMcpHandler({ env, fetchImpl: mockFetch({ items: [] }) });
   const response = await handler(new Request("http://localhost/health"));
@@ -121,6 +127,89 @@ test("generate_customer_summary uses demo data without auth in no-auth dev mode"
 
   assert.equal(response.status, 200);
   assert.equal(body.result.structuredContent.customer.id, "demo_customer");
+  assert.equal(body.result.structuredContent.customer.status, "demo");
+});
+
+test("search_products returns demo products when NextWave API is not configured", async () => {
+  const handler = createMcpHandler({
+    env: devNoAuthWithoutApiEnv,
+    fetchImpl: async () => {
+      throw new Error("fetch should not be called for demo product search");
+    }
+  });
+  const response = await postRpc(handler, {
+    jsonrpc: "2.0",
+    id: 14,
+    method: "tools/call",
+    params: {
+      name: "search_products",
+      arguments: {
+        query: "starter",
+        limit: 10
+      }
+    }
+  }, {});
+  const body = await response.json();
+  const names = body.result.structuredContent.items.map((item) => item.name);
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(names, [
+    "Starter Pack"
+  ]);
+  assert.equal(body.result.structuredContent.total, 1);
+});
+
+test("search_course_modules returns demo modules when NextWave API is not configured", async () => {
+  const handler = createMcpHandler({
+    env: devNoAuthWithoutApiEnv,
+    fetchImpl: async () => {
+      throw new Error("fetch should not be called for demo module search");
+    }
+  });
+  const response = await postRpc(handler, {
+    jsonrpc: "2.0",
+    id: 15,
+    method: "tools/call",
+    params: {
+      name: "search_course_modules",
+      arguments: {
+        query: "creator",
+        limit: 10
+      }
+    }
+  }, {});
+  const body = await response.json();
+  const titles = body.result.structuredContent.items.map((item) => item.title);
+
+  assert.equal(response.status, 200);
+  assert.ok(titles.includes("Prompt Engineering for Creators"));
+});
+
+test("generate_customer_summary uses demo data when NextWave API is not configured", async () => {
+  const handler = createMcpHandler({
+    env: {
+      MCP_API_KEY: "test-secret",
+      LOG_LEVEL: "error"
+    },
+    fetchImpl: async () => {
+      throw new Error("fetch should not be called for demo summary without API credentials");
+    }
+  });
+  const response = await postRpc(handler, {
+    jsonrpc: "2.0",
+    id: 16,
+    method: "tools/call",
+    params: {
+      name: "generate_customer_summary",
+      arguments: {
+        customer_id: "pre_api_customer"
+      }
+    }
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(body.result.structuredContent.customer.id, "pre_api_customer");
   assert.equal(body.result.structuredContent.customer.status, "demo");
 });
 

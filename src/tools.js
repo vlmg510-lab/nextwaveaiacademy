@@ -1,4 +1,5 @@
 import { validateObject } from "./validation.js";
+import { getDemoCustomerSummaryData } from "./demoData.js";
 
 const searchSchema = {
   type: "object",
@@ -179,37 +180,5 @@ function deriveRiskFlags(customer, orders, enrollments, activity) {
 }
 
 function generateDemoCustomerSummary(customerId) {
-  return generateCustomerSummary({
-    customer: {
-      id: customerId,
-      name: "Demo Customer",
-      email: "demo.customer@example.com",
-      status: "demo"
-    },
-    orders: [
-      {
-        id: "demo_order_001",
-        status: "paid",
-        payment_status: "paid",
-        amount_total: 499,
-        product_name: "NextWave AI Academy Demo Enrollment"
-      }
-    ],
-    enrollments: [
-      {
-        id: "demo_enrollment_001",
-        status: "active",
-        course_name: "AI Foundations Demo Course",
-        progress_percent: 64
-      }
-    ],
-    activity: [
-      {
-        id: "demo_activity_001",
-        type: "course_progress",
-        description: "Completed the demo course module.",
-        occurred_at: "2026-01-01T00:00:00.000Z"
-      }
-    ]
-  });
+  return generateCustomerSummary(getDemoCustomerSummaryData(customerId));
 }
