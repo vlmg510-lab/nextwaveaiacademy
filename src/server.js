@@ -1,6 +1,7 @@
 import http from "node:http";
 import { loadEnvFile } from "./loadEnvFile.js";
 import { createMcpHandler } from "./mcpHandler.js";
+import { createBackendApiHandler } from "./backendApiHandler.js";
 import { loadConfig } from "./config.js";
 import { createLogger } from "./logger.js";
 
@@ -9,6 +10,7 @@ loadEnvFile();
 const config = loadConfig();
 const logger = createLogger(config);
 const handleMcpRequest = createMcpHandler();
+const handleBackendRequest = createBackendApiHandler({ logger });
 
 const server = http.createServer(async (incoming, outgoing) => {
   const url = `http://${incoming.headers.host || "localhost"}${incoming.url || "/"}`;
@@ -24,7 +26,10 @@ const server = http.createServer(async (incoming, outgoing) => {
     body: chunks.length > 0 ? Buffer.concat(chunks) : undefined
   });
 
-  const response = await handleMcpRequest(request);
+  const requestUrl = new URL(url);
+  const response = requestUrl.pathname.startsWith("/api/")
+    ? await handleBackendRequest(request)
+    : await handleMcpRequest(request);
 
   outgoing.writeHead(response.status, Object.fromEntries(response.headers.entries()));
   outgoing.end(Buffer.from(await response.arrayBuffer()));
@@ -45,6 +50,7 @@ server.listen(config.port, config.host, () => {
   logger.info("NextWave AI Academy MCP server listening", {
     host: config.host,
     port: config.port,
-    endpoint: `http://localhost:${config.port}/mcp`
+    endpoint: `http://localhost:${config.port}/mcp`,
+    api: `http://localhost:${config.port}/api/health`
   });
 });

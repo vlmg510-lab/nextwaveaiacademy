@@ -37,7 +37,7 @@ Copy `.env.example` to `.env` for local development and set real values in your 
 ```bash
 MCP_API_KEY=replace_with_a_long_random_token
 NEXTWAVE_API_BASE_URL=https://your-nextwave-api.example.com
-NEXTWAVE_API_KEY=replace_with_your_internal_nextwave_api_key
+NEXTWAVE_API_KEY=replace_with_openssl_rand_hex_32
 PUBLIC_BASE_URL=https://nextwaveaiacademy.onrender.com
 OAUTH_ISSUER=https://your-oauth-provider.example.com
 OAUTH_AUDIENCE=nextwave-ai-academy-mcp
@@ -103,7 +103,96 @@ Required permissions:
 
 `MCP_API_KEY` is retained for local development and MCP Inspector testing only. Do not use API-key mode as the ChatGPT production authentication path.
 
-`NEXTWAVE_API_BASE_URL` and `NEXTWAVE_API_KEY` are used by the MCP tools to call your existing NextWave AI Academy backend. If either value is missing, only the documented demo fallback paths can use local demo data.
+`NEXTWAVE_API_BASE_URL` and `NEXTWAVE_API_KEY` are used by the MCP tools to call your NextWave AI Academy backend. If either value is missing, only the documented demo fallback paths can use local demo data.
+
+## NextWave Backend API
+
+This server now includes the real backend API that the MCP connector can call for business data. It uses a JSON-style store with seed data for products, courses, customers, orders, leads, enrollments, and follow-up tasks, with the data access isolated so it can later move to Postgres or Supabase.
+
+Public route:
+
+```text
+GET /api/health
+```
+
+Protected routes require:
+
+```http
+x-api-key: <NEXTWAVE_API_KEY>
+```
+
+Backend routes:
+
+```text
+GET   /api/products
+GET   /api/products/search?q=starter
+GET   /api/products/:id
+GET   /api/courses
+GET   /api/courses/search?q=prompt
+GET   /api/courses/:id
+GET   /api/courses/:id/modules
+GET   /api/customers
+GET   /api/customers/search?q=demo
+GET   /api/customers/:id
+GET   /api/customers/:id/summary
+GET   /api/orders
+GET   /api/orders/:id
+GET   /api/customers/:id/orders
+GET   /api/enrollments
+GET   /api/enrollments/:id
+GET   /api/customers/:id/enrollments
+GET   /api/leads
+GET   /api/leads/search?q=starter
+GET   /api/leads/:id
+POST  /api/leads
+GET   /api/follow-up-tasks
+POST  /api/follow-up-tasks
+PATCH /api/follow-up-tasks/:id
+```
+
+Run locally:
+
+```bash
+cp .env.example .env
+openssl rand -hex 32
+# Put the generated value in NEXTWAVE_API_KEY.
+npm run dev
+```
+
+Example curl checks:
+
+```bash
+curl http://localhost:3000/api/health
+
+curl "http://localhost:3000/api/products/search?q=starter" \
+  -H "x-api-key: $NEXTWAVE_API_KEY"
+
+curl http://localhost:3000/api/customers/demo_customer_001/summary \
+  -H "x-api-key: $NEXTWAVE_API_KEY"
+
+curl -X POST http://localhost:3000/api/leads \
+  -H "x-api-key: $NEXTWAVE_API_KEY" \
+  -H "content-type: application/json" \
+  -d '{"name":"Test Lead","email":"lead@example.com","source":"curl","interest":"Starter Pack"}'
+```
+
+MCP backend connection:
+
+```bash
+NEXTWAVE_API_BASE_URL=https://your-render-service.onrender.com
+NEXTWAVE_API_KEY=<same value used by the backend API>
+```
+
+When those variables are present, MCP tools call:
+
+```text
+GET /api/products/search?q=
+GET /api/courses/search?q=
+GET /api/customers/:id/summary
+POST /api/follow-up-tasks
+```
+
+When either variable is missing, the MCP server keeps using the safe demo fallback for demo-enabled product/course reads and customer summaries.
 
 For ChatGPT Developer Mode no-auth connector testing, set:
 
@@ -120,13 +209,13 @@ If `NEXTWAVE_API_BASE_URL` and `NEXTWAVE_API_KEY` are not configured yet, the se
 Expected backend routes:
 
 ```text
-GET  /customers/search
-GET  /leads/search
-GET  /orders/search
-GET  /products/search
-GET  /course-modules/search
-POST /follow-up-tasks
-GET  /customers/:customerId/summary
+GET  /api/customers/search
+GET  /api/leads/search
+GET  /api/orders/search
+GET  /api/products/search
+GET  /api/courses/search
+POST /api/follow-up-tasks
+GET  /api/customers/:customerId/summary
 ```
 
 ## Local Setup

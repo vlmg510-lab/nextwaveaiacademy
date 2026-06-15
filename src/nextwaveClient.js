@@ -19,7 +19,7 @@ export function createNextwaveClient(config, logger, fetchImpl = fetch) {
       headers: {
         "accept": "application/json",
         "content-type": "application/json",
-        "authorization": `Bearer ${config.nextwaveApiKey}`
+        "x-api-key": config.nextwaveApiKey
       },
       body: body ? JSON.stringify(body) : undefined
     });
@@ -52,16 +52,16 @@ export function createNextwaveClient(config, logger, fetchImpl = fetch) {
   }
 
   return {
-    searchCustomers: (input) => request("GET", "/customers/search", { query: input }),
-    searchLeads: (input) => request("GET", "/leads/search", { query: input }),
-    searchOrders: (input) => request("GET", "/orders/search", { query: input }),
+    searchCustomers: (input) => request("GET", "/api/customers/search", { query: toApiSearchQuery(input) }),
+    searchLeads: (input) => request("GET", "/api/leads/search", { query: toApiSearchQuery(input) }),
+    searchOrders: (input) => request("GET", "/api/orders/search", { query: toApiSearchQuery(input) }),
     searchProducts: (input) => {
       if (!isConfigured) {
         logger.info("Using demo product data because NextWave API is not configured");
         return searchDemoCollection(demoProducts, input, ["id", "name", "type", "description", "billing"]);
       }
 
-      return request("GET", "/products/search", { query: input });
+      return request("GET", "/api/products/search", { query: toApiSearchQuery(input) });
     },
     searchCourseModules: (input) => {
       if (!isConfigured) {
@@ -69,17 +69,26 @@ export function createNextwaveClient(config, logger, fetchImpl = fetch) {
         return searchDemoCollection(demoCourseModules, input, ["id", "title", "level", "description", "status"]);
       }
 
-      return request("GET", "/course-modules/search", { query: input });
+      return request("GET", "/api/courses/search", { query: toApiSearchQuery(input) });
     },
-    createFollowUpTask: (input) => request("POST", "/follow-up-tasks", { body: input }),
+    createFollowUpTask: (input) => request("POST", "/api/follow-up-tasks", { body: input }),
     getCustomerSummaryData: (customerId) => {
       if (!isConfigured) {
         logger.info("Using demo customer summary data because NextWave API is not configured");
         return getDemoCustomerSummaryData(customerId);
       }
 
-      return request("GET", `/customers/${encodeURIComponent(customerId)}/summary`);
+      return request("GET", `/api/customers/${encodeURIComponent(customerId)}/summary`);
     }
+  };
+}
+
+function toApiSearchQuery(input) {
+  return {
+    q: input.query,
+    limit: input.limit,
+    cursor: input.cursor,
+    status: input.status
   };
 }
 
