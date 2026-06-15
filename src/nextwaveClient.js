@@ -44,7 +44,7 @@ export function createNextwaveClient(config, logger, fetchImpl = fetch) {
       throw new UpstreamError("NextWave API request failed.", {
         status: response.status,
         path,
-        response: payload
+        upstream_error: payload?.error?.code || payload?.code || "request_failed"
       });
     }
 

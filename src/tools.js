@@ -39,46 +39,67 @@ const customerSummarySchema = {
 
 export const toolDefinitions = [
   {
+    name: "read_customers",
+    description: "Read/search NextWave AI Academy customers by name, email, company, or status. Requires read_customers permission.",
+    inputSchema: searchSchema
+  },
+  {
     name: "search_customers",
-    description: "Search NextWave AI Academy customers by name, email, company, or status.",
+    description: "Search NextWave AI Academy customers by name, email, company, or status. Requires read_customers permission.",
     inputSchema: searchSchema
   },
   {
     name: "search_leads",
-    description: "Search prospective NextWave AI Academy leads.",
+    description: "Search prospective NextWave AI Academy leads. Requires read_leads permission.",
+    inputSchema: searchSchema
+  },
+  {
+    name: "read_orders",
+    description: "Read/search NextWave AI Academy orders by customer, order number, product, or status. Requires read_orders permission.",
     inputSchema: searchSchema
   },
   {
     name: "search_orders",
-    description: "Search orders by customer, order number, product, or status.",
+    description: "Search orders by customer, order number, product, or status. Requires read_orders permission.",
+    inputSchema: searchSchema
+  },
+  {
+    name: "read_products",
+    description: "Read/search public NextWave AI Academy products, courses, bundles, or subscriptions. Requires read_products permission in production.",
     inputSchema: searchSchema
   },
   {
     name: "search_products",
-    description: "Search products, courses, bundles, or subscriptions.",
+    description: "Search products, courses, bundles, or subscriptions. Requires read_products permission in production.",
+    inputSchema: searchSchema
+  },
+  {
+    name: "read_courses",
+    description: "Read/search NextWave AI Academy course modules by title, topic, product, or status. Requires read_courses permission in production.",
     inputSchema: searchSchema
   },
   {
     name: "search_course_modules",
-    description: "Search course modules by title, topic, product, or status.",
+    description: "Search course modules by title, topic, product, or status. Requires read_courses permission in production.",
     inputSchema: searchSchema
   },
   {
     name: "create_follow_up_task",
-    description: "Create a follow-up task for a customer or lead.",
+    description: "Create a follow-up task for a customer or lead. Requires write_follow_up_tasks permission.",
     inputSchema: createFollowUpTaskSchema
   },
   {
     name: "generate_customer_summary",
-    description: "Generate a structured customer summary from NextWave customer, order, enrollment, and activity data.",
+    description: "Generate a structured customer summary from NextWave customer, order, enrollment, and activity data. Requires customer, order, and enrollment read permissions.",
     inputSchema: customerSummarySchema
-  }
+  },
 ];
 
 export const chatgptDevNoAuthToolNames = new Set([
+  "read_products",
   "search_products",
-  "search_course_modules",
-  "generate_customer_summary"
+  "read_courses",
+  "search_course_modules"
 ]);
 
 export const chatgptDevNoAuthToolDefinitions = toolDefinitions.filter((tool) => (
@@ -89,14 +110,18 @@ export function createToolRouter(client) {
   return {
     async callTool(name, rawInput = {}, options = {}) {
       switch (name) {
+        case "read_customers":
         case "search_customers":
           return normalizeSearchResult(await client.searchCustomers(validateObject(rawInput, searchSchema)));
         case "search_leads":
           return normalizeSearchResult(await client.searchLeads(validateObject(rawInput, searchSchema)));
+        case "read_orders":
         case "search_orders":
           return normalizeSearchResult(await client.searchOrders(validateObject(rawInput, searchSchema)));
+        case "read_products":
         case "search_products":
           return normalizeSearchResult(await client.searchProducts(validateObject(rawInput, searchSchema)));
+        case "read_courses":
         case "search_course_modules":
           return normalizeSearchResult(await client.searchCourseModules(validateObject(rawInput, searchSchema)));
         case "create_follow_up_task":

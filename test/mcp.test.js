@@ -3,35 +3,60 @@ import assert from "node:assert/strict";
 import { createMcpHandler } from "../src/mcpHandler.js";
 
 const env = {
-  MCP_API_KEY: "test-secret",
+  NODE_ENV: "production",
+  PUBLIC_BASE_URL: "https://nextwaveaiacademy.onrender.com",
+  OAUTH_ISSUER: "https://auth.nextwave.test",
+  OAUTH_AUDIENCE: "nextwave-ai-academy-mcp",
+  OAUTH_INTROSPECTION_URL: "https://auth.nextwave.test/oauth/introspect",
+  OAUTH_CLIENT_ID: "nextwave-chatgpt",
+  OAUTH_CLIENT_SECRET: "oauth-client-secret",
   NEXTWAVE_API_BASE_URL: "https://nextwave.test",
   NEXTWAVE_API_KEY: "nextwave-secret",
   LOG_LEVEL: "error"
 };
 
 const devNoAuthEnv = {
-  ...env,
-  ALLOW_CHATGPT_DEV_NO_AUTH: "true"
-};
-
-const devNoAuthWithoutApiEnv = {
+  NODE_ENV: "development",
   MCP_API_KEY: "test-secret",
   LOG_LEVEL: "error",
   ALLOW_CHATGPT_DEV_NO_AUTH: "true"
 };
 
-test("health endpoint does not require authentication", async () => {
-  const handler = createMcpHandler({ env, fetchImpl: mockFetch({ items: [] }) });
+test("health endpoint reports OAuth and API configuration without authentication", async () => {
+  const handler = createMcpHandler({ env, fetchImpl: mockOAuthFetch({ items: [] }) });
   const response = await handler(new Request("http://localhost/health"));
   const body = await response.json();
 
   assert.equal(response.status, 200);
   assert.equal(body.ok, true);
   assert.equal(body.nextwave_api_configured, true);
+  assert.equal(body.oauth_configured, true);
 });
 
-test("mcp endpoint rejects unauthenticated requests", async () => {
-  const handler = createMcpHandler({ env, fetchImpl: mockFetch({ items: [] }) });
+test("OAuth protected resource discovery is public", async () => {
+  const handler = createMcpHandler({ env, fetchImpl: mockOAuthFetch({ items: [] }) });
+  const response = await handler(new Request("http://localhost/.well-known/oauth-protected-resource"));
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(body.resource, "https://nextwaveaiacademy.onrender.com");
+  assert.deepEqual(body.authorization_servers, ["https://auth.nextwave.test"]);
+  assert.ok(body.scopes_supported.includes("read_products"));
+  assert.ok(body.scopes_supported.includes("write_follow_up_tasks"));
+});
+
+test("OAuth authorization server discovery is public", async () => {
+  const handler = createMcpHandler({ env, fetchImpl: mockOAuthFetch({ items: [] }) });
+  const response = await handler(new Request("http://localhost/.well-known/oauth-authorization-server"));
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(body.issuer, "https://auth.nextwave.test");
+  assert.equal(body.introspection_endpoint, "https://auth.nextwave.test/oauth/introspect");
+});
+
+test("mcp endpoint rejects unauthenticated production requests", async () => {
+  const handler = createMcpHandler({ env, fetchImpl: mockOAuthFetch({ items: [] }) });
   const response = await handler(new Request("http://localhost/mcp", {
     method: "POST",
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" })
@@ -40,109 +65,203 @@ test("mcp endpoint rejects unauthenticated requests", async () => {
 
   assert.equal(response.status, 401);
   assert.equal(body.error.code, "unauthorized");
+  assert.match(response.headers.get("www-authenticate"), /oauth-protected-resource/);
 });
 
-test("tools/list returns all expected tools", async () => {
-  const handler = createMcpHandler({ env, fetchImpl: mockFetch({ items: [] }) });
+test("tools/list returns production tools with valid OAuth", async () => {
+  const handler = createMcpHandler({ env, fetchImpl: mockOAuthFetch({ items: [] }) });
   const response = await postRpc(handler, { jsonrpc: "2.0", id: 1, method: "tools/list" });
   const body = await response.json();
 
   assert.equal(response.status, 200);
   assert.deepEqual(body.result.tools.map((tool) => tool.name), [
+    "read_customers",
     "search_customers",
     "search_leads",
+    "read_orders",
     "search_orders",
+    "read_products",
     "search_products",
+    "read_courses",
     "search_course_modules",
     "create_follow_up_task",
     "generate_customer_summary"
   ]);
 });
 
-test("tools/list works with no auth when ALLOW_CHATGPT_DEV_NO_AUTH=true", async () => {
-  const handler = createMcpHandler({ env: devNoAuthEnv, fetchImpl: mockFetch({ items: [] }) });
-  const response = await postRpc(handler, { jsonrpc: "2.0", id: 10, method: "tools/list" }, {});
-  const body = await response.json();
+test("read_products works with the read_products OAuth scope", async () => {
+  const handler = createMcpHandler({
+    env,
+    fetchImpl: mockOAuthFetch({
+      items: [{ id: "starter-pack", name: "Starter Pack" }],
+      total: 1
+    }, {
+      scope: "read_products",
+      roles: []
+    })
+  });
 
-  assert.equal(response.status, 200);
-  assert.deepEqual(body.result.tools.map((tool) => tool.name), [
-    "search_products",
-    "search_course_modules",
-    "generate_customer_summary"
-  ]);
-});
-
-test("tools/list works with x-api-key", async () => {
-  const handler = createMcpHandler({ env: devNoAuthEnv, fetchImpl: mockFetch({ items: [] }) });
-  const response = await postRpc(handler, { jsonrpc: "2.0", id: 11, method: "tools/list" }, {
-    "x-api-key": "test-secret"
+  const response = await postRpc(handler, {
+    jsonrpc: "2.0",
+    id: 2,
+    method: "tools/call",
+    params: {
+      name: "read_products",
+      arguments: { query: "starter", limit: 5 }
+    }
   });
   const body = await response.json();
 
   assert.equal(response.status, 200);
-  assert.ok(body.result.tools.some((tool) => tool.name === "create_follow_up_task"));
+  assert.equal(body.result.structuredContent.items[0].id, "starter-pack");
 });
 
-test("create_follow_up_task fails without x-api-key in no-auth dev mode", async () => {
-  const handler = createMcpHandler({ env: devNoAuthEnv, fetchImpl: mockFetch({ task: { id: "task_123" } }) });
+test("read_orders is rejected when OAuth token lacks permission", async () => {
+  const handler = createMcpHandler({
+    env,
+    fetchImpl: mockOAuthFetch({ items: [] }, {
+      scope: "read_products",
+      roles: []
+    })
+  });
+
   const response = await postRpc(handler, {
     jsonrpc: "2.0",
-    id: 12,
+    id: 3,
+    method: "tools/call",
+    params: {
+      name: "read_orders",
+      arguments: { query: "starter", limit: 5 }
+    }
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(body.error.code, -32003);
+  assert.equal(body.error.data.code, "insufficient_permissions");
+  assert.deepEqual(body.error.data.required_scopes, ["read_orders"]);
+});
+
+test("create_follow_up_task requires write_follow_up_tasks permission", async () => {
+  const handler = createMcpHandler({
+    env,
+    fetchImpl: mockOAuthFetch({ task: { id: "task_123" } }, {
+      scope: "read_customers",
+      roles: []
+    })
+  });
+
+  const response = await postRpc(handler, {
+    jsonrpc: "2.0",
+    id: 4,
     method: "tools/call",
     params: {
       name: "create_follow_up_task",
       arguments: {
         title: "Call customer",
-        due_date: "2026-06-08",
+        due_date: "2026-06-14",
         priority: "medium"
       }
     }
-  }, {});
+  });
   const body = await response.json();
 
-  assert.equal(response.status, 200);
-  assert.equal(body.error.code, -32003);
-  assert.equal(body.error.data.code, "write_tool_requires_api_key");
+  assert.equal(body.error.data.code, "insufficient_permissions");
+  assert.deepEqual(body.error.data.required_scopes, ["write_follow_up_tasks"]);
 });
 
-test("generate_customer_summary uses demo data without auth in no-auth dev mode", async () => {
+test("create_follow_up_task succeeds with write permission", async () => {
   const handler = createMcpHandler({
-    env: devNoAuthEnv,
-    fetchImpl: async () => {
-      throw new Error("fetch should not be called for no-auth demo summaries");
-    }
+    env,
+    fetchImpl: mockOAuthFetch({ task: { id: "task_123" } }, {
+      scope: "write_follow_up_tasks",
+      roles: []
+    })
   });
+
   const response = await postRpc(handler, {
     jsonrpc: "2.0",
-    id: 13,
+    id: 5,
     method: "tools/call",
     params: {
-      name: "generate_customer_summary",
+      name: "create_follow_up_task",
       arguments: {
-        customer_id: "demo_customer"
+        title: "Call customer",
+        due_date: "2026-06-14",
+        priority: "medium"
       }
+    }
+  });
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(body.result.structuredContent.task.id, "task_123");
+});
+
+test("tools/list works with no auth only when ALLOW_CHATGPT_DEV_NO_AUTH=true", async () => {
+  const handler = createMcpHandler({ env: devNoAuthEnv, fetchImpl: mockOAuthFetch({ items: [] }) });
+  const response = await postRpc(handler, { jsonrpc: "2.0", id: 10, method: "tools/list" }, {});
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(body.result.tools.map((tool) => tool.name), [
+    "read_products",
+    "search_products",
+    "read_courses",
+    "search_course_modules",
+  ]);
+});
+
+test("ALLOW_CHATGPT_DEV_NO_AUTH is ignored in production", async () => {
+  const handler = createMcpHandler({
+    env: {
+      ...env,
+      ALLOW_CHATGPT_DEV_NO_AUTH: "true"
+    },
+    fetchImpl: mockOAuthFetch({ items: [] })
+  });
+  const response = await postRpc(handler, { jsonrpc: "2.0", id: 10, method: "tools/list" }, {});
+  const body = await response.json();
+
+  assert.equal(response.status, 401);
+  assert.equal(body.error.code, "unauthorized");
+});
+
+test("customer and write tools are blocked in no-auth dev mode", async () => {
+  const handler = createMcpHandler({ env: devNoAuthEnv, fetchImpl: mockOAuthFetch({ items: [] }) });
+  const response = await postRpc(handler, {
+    jsonrpc: "2.0",
+    id: 11,
+    method: "tools/call",
+    params: {
+      name: "read_customers",
+      arguments: { query: "demo", limit: 10 }
     }
   }, {});
   const body = await response.json();
 
   assert.equal(response.status, 200);
-  assert.equal(body.result.structuredContent.customer.id, "demo_customer");
-  assert.equal(body.result.structuredContent.customer.status, "demo");
+  assert.equal(body.error.data.code, "tool_requires_oauth");
 });
 
-test("search_products returns demo products when NextWave API is not configured", async () => {
+test("search_products returns demo products when real API credentials are missing", async () => {
   const handler = createMcpHandler({
-    env: devNoAuthWithoutApiEnv,
+    env: {
+      NODE_ENV: "development",
+      MCP_API_KEY: "test-secret",
+      LOG_LEVEL: "error",
+      ALLOW_CHATGPT_DEV_NO_AUTH: "true"
+    },
     fetchImpl: async () => {
       throw new Error("fetch should not be called for demo product search");
     }
   });
   const response = await postRpc(handler, {
     jsonrpc: "2.0",
-    id: 14,
+    id: 12,
     method: "tools/call",
     params: {
-      name: "search_products",
+      name: "read_products",
       arguments: {
         query: "starter",
         limit: 10
@@ -153,25 +272,28 @@ test("search_products returns demo products when NextWave API is not configured"
   const names = body.result.structuredContent.items.map((item) => item.name);
 
   assert.equal(response.status, 200);
-  assert.deepEqual(names, [
-    "Starter Pack"
-  ]);
-  assert.equal(body.result.structuredContent.total, 1);
+  assert.deepEqual(names, ["Starter Pack"]);
+  assert.equal(body.result.structuredContent.source, undefined);
 });
 
-test("search_course_modules returns demo modules when NextWave API is not configured", async () => {
+test("search_course_modules returns demo modules when real API credentials are missing", async () => {
   const handler = createMcpHandler({
-    env: devNoAuthWithoutApiEnv,
+    env: {
+      NODE_ENV: "development",
+      MCP_API_KEY: "test-secret",
+      LOG_LEVEL: "error",
+      ALLOW_CHATGPT_DEV_NO_AUTH: "true"
+    },
     fetchImpl: async () => {
       throw new Error("fetch should not be called for demo module search");
     }
   });
   const response = await postRpc(handler, {
     jsonrpc: "2.0",
-    id: 15,
+    id: 13,
     method: "tools/call",
     params: {
-      name: "search_course_modules",
+      name: "read_courses",
       arguments: {
         query: "creator",
         limit: 10
@@ -185,19 +307,21 @@ test("search_course_modules returns demo modules when NextWave API is not config
   assert.ok(titles.includes("Prompt Engineering for Creators"));
 });
 
-test("generate_customer_summary uses demo data when NextWave API is not configured", async () => {
+test("generate_customer_summary uses fallback demo data only when authenticated and API credentials are missing", async () => {
   const handler = createMcpHandler({
     env: {
-      MCP_API_KEY: "test-secret",
-      LOG_LEVEL: "error"
+      ...env,
+      NEXTWAVE_API_BASE_URL: "",
+      NEXTWAVE_API_KEY: ""
     },
-    fetchImpl: async () => {
-      throw new Error("fetch should not be called for demo summary without API credentials");
-    }
+    fetchImpl: mockOAuthFetch({}, {
+      scope: "read_customers read_orders read_enrollments",
+      roles: []
+    })
   });
   const response = await postRpc(handler, {
     jsonrpc: "2.0",
-    id: 16,
+    id: 14,
     method: "tools/call",
     params: {
       name: "generate_customer_summary",
@@ -214,13 +338,13 @@ test("generate_customer_summary uses demo data when NextWave API is not configur
 });
 
 test("tools/call validates input", async () => {
-  const handler = createMcpHandler({ env, fetchImpl: mockFetch({ items: [] }) });
+  const handler = createMcpHandler({ env, fetchImpl: mockOAuthFetch({ items: [] }) });
   const response = await postRpc(handler, {
     jsonrpc: "2.0",
-    id: 2,
+    id: 15,
     method: "tools/call",
     params: {
-      name: "search_customers",
+      name: "read_products",
       arguments: { limit: 10 }
     }
   });
@@ -229,34 +353,50 @@ test("tools/call validates input", async () => {
   assert.equal(body.error.code, -32602);
   assert.match(body.error.message, /query is required/);
 });
+test("production logs do not leak secrets or customer data", async () => {
+  const messages = [];
+  const originalWarn = console.warn;
+  console.warn = (line) => messages.push(line);
 
-test("search_customers returns structured JSON from upstream data", async () => {
-  const handler = createMcpHandler({
-    env,
-    fetchImpl: mockFetch({
-      items: [{ id: "cus_123", name: "Ada Lovelace", email: "ada@example.com" }],
-      total: 1,
-      next_cursor: null
-    })
-  });
+  try {
+    const handler = createMcpHandler({
+      env: {
+        ...env,
+        LOG_LEVEL: "warn"
+      },
+      fetchImpl: mockOAuthFetch({
+        error: {
+          code: "upstream_failed",
+          email: "customer@example.com",
+          secret: "nextwave-secret"
+        }
+      }, {
+        apiStatus: 500
+      })
+    });
 
-  const response = await postRpc(handler, {
-    jsonrpc: "2.0",
-    id: 3,
-    method: "tools/call",
-    params: {
-      name: "search_customers",
-      arguments: { query: "Ada", limit: 5 }
-    }
-  });
-  const body = await response.json();
+    await postRpc(handler, {
+      jsonrpc: "2.0",
+      id: 17,
+      method: "tools/call",
+      params: {
+        name: "read_customers",
+        arguments: { query: "customer@example.com", limit: 10 }
+      }
+    });
+  } finally {
+    console.warn = originalWarn;
+  }
 
-  assert.equal(body.result.structuredContent.items[0].id, "cus_123");
-  assert.equal(body.result.structuredContent.total, 1);
+  const logOutput = messages.join("\n");
+  assert.doesNotMatch(logOutput, /nextwave-secret/);
+  assert.doesNotMatch(logOutput, /customer@example.com/);
+  assert.doesNotMatch(logOutput, /oauth-client-secret/);
+  assert.doesNotMatch(logOutput, /oauth-token/);
 });
 
 function postRpc(handler, body, headers = {
-  "authorization": "Bearer test-secret"
+  "authorization": "Bearer oauth-token"
 }) {
   return handler(new Request("http://localhost/mcp", {
     method: "POST",
@@ -268,9 +408,29 @@ function postRpc(handler, body, headers = {
   }));
 }
 
-function mockFetch(payload, status = 200) {
-  return async () => new Response(JSON.stringify(payload), {
-    status,
-    headers: { "content-type": "application/json" }
-  });
+function mockOAuthFetch(apiPayload, options = {}) {
+  const tokenPayload = {
+    active: true,
+    iss: "https://auth.nextwave.test",
+    aud: "nextwave-ai-academy-mcp",
+    sub: "user_123",
+    scope: options.scope ?? "read_products read_courses read_customers read_orders read_leads read_enrollments write_follow_up_tasks",
+    roles: options.roles ?? ["admin"]
+  };
+
+  return async (url) => {
+    const href = String(url);
+
+    if (href === "https://auth.nextwave.test/oauth/introspect") {
+      return new Response(JSON.stringify(options.tokenPayload || tokenPayload), {
+        status: options.introspectionStatus || 200,
+        headers: { "content-type": "application/json" }
+      });
+    }
+
+    return new Response(JSON.stringify(apiPayload), {
+      status: options.apiStatus || 200,
+      headers: { "content-type": "application/json" }
+    });
+  };
 }

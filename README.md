@@ -14,6 +14,10 @@ It is implemented with zero runtime dependencies and can run as a Node server, a
 
 The connector exposes these MCP tools:
 
+- `read_products`
+- `read_courses`
+- `read_customers`
+- `read_orders`
 - `search_customers`
 - `search_leads`
 - `search_orders`
@@ -24,6 +28,8 @@ The connector exposes these MCP tools:
 
 All tools validate input and return clean structured JSON through MCP `structuredContent`.
 
+Production tool access is protected by OAuth bearer tokens and role/scope checks. Customer, lead, order, enrollment, and write-action tools are never available through No Auth mode.
+
 ## Environment Variables
 
 Copy `.env.example` to `.env` for local development and set real values in your deployment provider.
@@ -32,6 +38,17 @@ Copy `.env.example` to `.env` for local development and set real values in your 
 MCP_API_KEY=replace_with_a_long_random_token
 NEXTWAVE_API_BASE_URL=https://your-nextwave-api.example.com
 NEXTWAVE_API_KEY=replace_with_your_internal_nextwave_api_key
+PUBLIC_BASE_URL=https://nextwaveaiacademy.onrender.com
+OAUTH_ISSUER=https://your-oauth-provider.example.com
+OAUTH_AUDIENCE=nextwave-ai-academy-mcp
+OAUTH_INTROSPECTION_URL=https://your-oauth-provider.example.com/oauth/introspect
+OAUTH_CLIENT_ID=replace_with_chatgpt_oauth_client_id
+OAUTH_CLIENT_SECRET=replace_with_chatgpt_oauth_client_secret
+OAUTH_AUTHORIZATION_URL=https://your-oauth-provider.example.com/oauth/authorize
+OAUTH_TOKEN_URL=https://your-oauth-provider.example.com/oauth/token
+OAUTH_SCOPES_SUPPORTED=read_products,read_courses,read_customers,read_orders,read_leads,read_enrollments,write_follow_up_tasks
+OAUTH_ROLES_CLAIM=roles
+OAUTH_SCOPES_CLAIM=scope
 PORT=3000
 HOST=0.0.0.0
 NODE_ENV=production
@@ -42,19 +59,51 @@ ALLOW_CHATGPT_DEV_NO_AUTH=false
 
 Do not commit real credentials.
 
-`MCP_API_KEY` protects the `/mcp` endpoint. Clients must send either:
+## Production OAuth Authentication
+
+In production, ChatGPT should authenticate with OAuth and send:
 
 ```http
-Authorization: Bearer <MCP_API_KEY>
+Authorization: Bearer <oauth_access_token>
 ```
 
-or:
+The MCP server validates that access token through `OAUTH_INTROSPECTION_URL`, then checks scopes and roles before allowing protected tools.
 
-```http
-x-api-key: <MCP_API_KEY>
+OAuth discovery endpoints:
+
+```text
+GET /.well-known/oauth-protected-resource
+GET /.well-known/oauth-authorization-server
 ```
 
-`NEXTWAVE_API_BASE_URL` and `NEXTWAVE_API_KEY` are used by the MCP tools to call your existing NextWave AI Academy backend.
+Required production OAuth environment variables:
+
+```text
+PUBLIC_BASE_URL
+OAUTH_ISSUER
+OAUTH_AUDIENCE
+OAUTH_INTROSPECTION_URL
+OAUTH_CLIENT_ID
+OAUTH_CLIENT_SECRET
+OAUTH_AUTHORIZATION_URL
+OAUTH_TOKEN_URL
+```
+
+Required permissions:
+
+| Tool | Required scope | Accepted roles |
+| --- | --- | --- |
+| `read_products`, `search_products` | `read_products` | `admin`, `support`, `catalog` |
+| `read_courses`, `search_course_modules` | `read_courses` | `admin`, `support`, `instructor` |
+| `read_customers`, `search_customers` | `read_customers` | `admin`, `support` |
+| `read_orders`, `search_orders` | `read_orders` | `admin`, `finance`, `support` |
+| `search_leads` | `read_leads` | `admin`, `sales`, `support` |
+| `generate_customer_summary` | `read_customers`, `read_orders`, `read_enrollments` | `admin`, `support` |
+| `create_follow_up_task` | `write_follow_up_tasks` | `admin`, `sales`, `support` |
+
+`MCP_API_KEY` is retained for local development and MCP Inspector testing only. Do not use API-key mode as the ChatGPT production authentication path.
+
+`NEXTWAVE_API_BASE_URL` and `NEXTWAVE_API_KEY` are used by the MCP tools to call your existing NextWave AI Academy backend. If either value is missing, only the documented demo fallback paths can use local demo data.
 
 For ChatGPT Developer Mode no-auth connector testing, set:
 
@@ -62,9 +111,11 @@ For ChatGPT Developer Mode no-auth connector testing, set:
 ALLOW_CHATGPT_DEV_NO_AUTH=true
 ```
 
-When enabled, unauthenticated requests can initialize the connector, list only safe tools, call `search_products`, call `search_course_modules`, and call `generate_customer_summary` with demo data only. Write tools, including `create_follow_up_task`, still require `x-api-key`.
+When enabled in development, unauthenticated requests can initialize the connector, list only safe tools, call `read_products`, call `search_products`, call `read_courses`, and call `search_course_modules`.
 
-If `NEXTWAVE_API_BASE_URL` and `NEXTWAVE_API_KEY` are not configured yet, the server falls back to local demo data for `search_products`, `search_course_modules`, and `generate_customer_summary`. This keeps ChatGPT connector testing useful before the real NextWave backend is connected.
+No Auth mode is only for local/dev testing. It should not be enabled for a production ChatGPT connector.
+
+If `NEXTWAVE_API_BASE_URL` and `NEXTWAVE_API_KEY` are not configured yet, the server falls back to local demo data for `read_products`, `search_products`, `read_courses`, `search_course_modules`, and authenticated `generate_customer_summary`. This keeps ChatGPT connector testing useful before the real NextWave backend is connected. Customer, order, lead, enrollment, and write-action tools remain OAuth-protected.
 
 Expected backend routes:
 
@@ -108,7 +159,7 @@ List MCP tools:
 
 ```bash
 curl http://localhost:3000/mcp \
-  -H "authorization: Bearer $MCP_API_KEY" \
+  -H "authorization: Bearer $OAUTH_ACCESS_TOKEN" \
   -H "content-type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
@@ -117,14 +168,14 @@ Call a tool:
 
 ```bash
 curl http://localhost:3000/mcp \
-  -H "authorization: Bearer $MCP_API_KEY" \
+  -H "authorization: Bearer $OAUTH_ACCESS_TOKEN" \
   -H "content-type: application/json" \
   -d '{
     "jsonrpc": "2.0",
     "id": 2,
     "method": "tools/call",
     "params": {
-      "name": "search_customers",
+      "name": "read_customers",
       "arguments": {
         "query": "ada@example.com",
         "limit": 10
@@ -141,7 +192,7 @@ Run the built-in test script:
 npm test
 ```
 
-The tests cover health checks, authentication, tool discovery, input validation, and structured tool output.
+The tests cover OAuth discovery, protected tool access, unauthorized rejection, permission checks, real API fallback behavior, input validation, structured tool output, and log redaction.
 
 ## MCP Inspector
 
@@ -155,10 +206,10 @@ In the Inspector UI:
 
 1. Choose a Streamable HTTP or HTTP MCP server connection.
 2. Set the URL to `http://localhost:3000/mcp`.
-3. Add an auth header: `Authorization: Bearer <your MCP_API_KEY>`.
+3. For local API-key testing only, add an auth header: `Authorization: Bearer <your MCP_API_KEY>`.
 4. Connect.
 5. Run `tools/list`.
-6. Test `search_customers` with:
+6. Test `read_customers` with:
 
 ```json
 {
@@ -180,23 +231,20 @@ After deploying the server to an HTTPS URL:
 1. Open ChatGPT.
 2. Go to **Settings -> Connectors -> Create**.
 3. Choose a custom MCP connector.
-4. For Developer Mode testing, set **Authentication** to **No Auth**.
-5. Enter your deployed MCP endpoint:
+4. For production, set **Authentication** to **OAuth**.
+5. Configure the OAuth authorization URL, token URL, client id, client secret, and scopes from your OAuth provider.
+6. Enter your deployed MCP endpoint:
 
 ```text
 https://nextwaveaiacademy.onrender.com/mcp
 ```
 
-6. Save the connector.
-7. Test by asking ChatGPT to search products or course modules.
+7. Save the connector.
+8. Test by asking ChatGPT to search products or course modules.
 
-For production authenticated use, configure the connector or client to send:
+For production authenticated use, configure the connector with OAuth. The connector should receive an access token from your OAuth provider and send it as `Authorization: Bearer <oauth_access_token>`.
 
-```http
-x-api-key: <MCP_API_KEY>
-```
-
-Authenticated clients can access the full tool list, including `create_follow_up_task`.
+For local Developer Mode testing only, you may set `ALLOW_CHATGPT_DEV_NO_AUTH=true` and configure ChatGPT with **Authentication: No Auth**. Do not use No Auth mode for production connectors.
 
 ## Deployment
 
@@ -213,13 +261,28 @@ Render settings:
 
 Set environment variables in the Render dashboard:
 
-- `MCP_API_KEY`
 - `NEXTWAVE_API_BASE_URL`
 - `NEXTWAVE_API_KEY`
+- `PUBLIC_BASE_URL=https://your-render-service.onrender.com`
+- `OAUTH_ISSUER`
+- `OAUTH_AUDIENCE=nextwave-ai-academy-mcp`
+- `OAUTH_INTROSPECTION_URL`
+- `OAUTH_CLIENT_ID`
+- `OAUTH_CLIENT_SECRET`
+- `OAUTH_AUTHORIZATION_URL`
+- `OAUTH_TOKEN_URL`
+- `OAUTH_SCOPES_SUPPORTED=read_products,read_courses,read_customers,read_orders,read_leads,read_enrollments,write_follow_up_tasks`
+- `OAUTH_ROLES_CLAIM=roles`
+- `OAUTH_SCOPES_CLAIM=scope`
 - `NODE_ENV=production`
 - `LOG_LEVEL=info`
 - `ALLOWED_ORIGINS=https://chatgpt.com,https://chat.openai.com`
-- `ALLOW_CHATGPT_DEV_NO_AUTH=true` for ChatGPT Developer Mode No Auth testing
+- `ALLOW_CHATGPT_DEV_NO_AUTH=false`
+
+Optional local/dev only:
+
+- `MCP_API_KEY`
+- `ALLOW_CHATGPT_DEV_NO_AUTH=true` for local ChatGPT Developer Mode No Auth testing
 
 Render injects `PORT`; keep `HOST=0.0.0.0` if you set it manually.
 
@@ -249,13 +312,20 @@ Railway settings:
 
 Set environment variables in Railway:
 
-- `MCP_API_KEY`
 - `NEXTWAVE_API_BASE_URL`
 - `NEXTWAVE_API_KEY`
+- `PUBLIC_BASE_URL`
+- `OAUTH_ISSUER`
+- `OAUTH_AUDIENCE`
+- `OAUTH_INTROSPECTION_URL`
+- `OAUTH_CLIENT_ID`
+- `OAUTH_CLIENT_SECRET`
+- `OAUTH_AUTHORIZATION_URL`
+- `OAUTH_TOKEN_URL`
 - `NODE_ENV=production`
 - `LOG_LEVEL=info`
 - `ALLOWED_ORIGINS=https://chatgpt.com,https://chat.openai.com`
-- `ALLOW_CHATGPT_DEV_NO_AUTH=true` for ChatGPT Developer Mode No Auth testing
+- `ALLOW_CHATGPT_DEV_NO_AUTH=false`
 
 Railway injects `PORT`; keep `HOST=0.0.0.0` if you set it manually.
 
@@ -277,13 +347,20 @@ The project includes `api/mcp.js` and `vercel.json`.
 
 Set environment variables in Vercel Project Settings:
 
-- `MCP_API_KEY`
 - `NEXTWAVE_API_BASE_URL`
 - `NEXTWAVE_API_KEY`
+- `PUBLIC_BASE_URL`
+- `OAUTH_ISSUER`
+- `OAUTH_AUDIENCE`
+- `OAUTH_INTROSPECTION_URL`
+- `OAUTH_CLIENT_ID`
+- `OAUTH_CLIENT_SECRET`
+- `OAUTH_AUTHORIZATION_URL`
+- `OAUTH_TOKEN_URL`
 - `NODE_ENV=production`
 - `LOG_LEVEL=info`
 - `ALLOWED_ORIGINS=https://chatgpt.com,https://chat.openai.com`
-- `ALLOW_CHATGPT_DEV_NO_AUTH=true` for ChatGPT Developer Mode No Auth testing
+- `ALLOW_CHATGPT_DEV_NO_AUTH=false`
 
 Production deploy command from your machine:
 
@@ -302,9 +379,16 @@ https://your-vercel-project.vercel.app/mcp
 Copy `wrangler.toml.example` to `wrangler.toml`, then set secrets:
 
 ```bash
-wrangler secret put MCP_API_KEY
-wrangler secret put NEXTWAVE_API_KEY
 wrangler secret put NEXTWAVE_API_BASE_URL
+wrangler secret put NEXTWAVE_API_KEY
+wrangler secret put PUBLIC_BASE_URL
+wrangler secret put OAUTH_ISSUER
+wrangler secret put OAUTH_AUDIENCE
+wrangler secret put OAUTH_INTROSPECTION_URL
+wrangler secret put OAUTH_CLIENT_ID
+wrangler secret put OAUTH_CLIENT_SECRET
+wrangler secret put OAUTH_AUTHORIZATION_URL
+wrangler secret put OAUTH_TOKEN_URL
 ```
 
 Deploy:
@@ -333,7 +417,7 @@ For a custom domain:
 ```bash
 curl https://your-domain.example.com/health
 curl https://your-domain.example.com/mcp \
-  -H "authorization: Bearer $MCP_API_KEY" \
+  -H "authorization: Bearer $OAUTH_ACCESS_TOKEN" \
   -H "content-type: application/json" \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
 ```
@@ -347,19 +431,23 @@ The `/health` endpoint should return:
     "name": "nextwave-ai-academy-mcp",
     "version": "1.0.0"
   },
-  "nextwave_api_configured": true
+  "nextwave_api_configured": true,
+  "oauth_configured": true,
+  "dev_no_auth_enabled": false
 }
 ```
 
 ## Security Notes
 
 - Use HTTPS in production.
-- Generate a long random `MCP_API_KEY`.
+- Use OAuth for production ChatGPT connectors.
+- Keep `MCP_API_KEY` limited to local development and MCP Inspector testing.
 - Store secrets only in deployment environment variables.
 - Rotate keys if they are exposed.
 - Keep `ALLOWED_ORIGINS` restricted to expected clients.
 - Put your NextWave backend behind its own authentication and authorization checks.
+- Keep `ALLOW_CHATGPT_DEV_NO_AUTH=false` in production.
 
 ## Logging and Errors
 
-Logs are emitted as JSON with request duration, MCP method, tool name, and error metadata. Tool input errors return JSON-RPC `-32602`. Upstream NextWave API failures return JSON-RPC `-32001`. HTTP authentication and routing failures return standard JSON error responses.
+Logs are emitted as JSON with request duration, MCP method, tool name, auth mode, subject hash, and sanitized error metadata. Tool input errors return JSON-RPC `-32602`. Upstream NextWave API failures return JSON-RPC `-32001`. HTTP authentication and routing failures return standard JSON error responses. Logs redact tokens, secrets, API keys, emails, and customer/order/lead identifiers.

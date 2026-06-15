@@ -3,6 +3,15 @@ import { createLogger } from "./logger.js";
 import { createNextwaveClient } from "./nextwaveClient.js";
 import { createToolRouter, toolDefinitions, chatgptDevNoAuthToolDefinitions, chatgptDevNoAuthToolNames } from "./tools.js";
 import { HttpError, ToolInputError, UpstreamError } from "./errors.js";
+import {
+  assertOAuthReady,
+  assertToolPermission,
+  authenticateRequest,
+  buildAuthorizationServerMetadata,
+  buildProtectedResourceMetadata,
+  isDevNoAuthAllowed,
+  isOAuthConfigured
+} from "./auth.js";
 
 const SERVER_INFO = {
   name: "nextwave-ai-academy-mcp",
@@ -31,8 +40,18 @@ export function createMcpHandler({ env = process.env, fetchImpl = fetch } = {}) 
         return jsonResponse({
           ok: true,
           server: SERVER_INFO,
-          nextwave_api_configured: Boolean(config.nextwaveApiBaseUrl && config.nextwaveApiKey)
+          nextwave_api_configured: Boolean(config.nextwaveApiBaseUrl && config.nextwaveApiKey),
+          oauth_configured: isOAuthConfigured(config),
+          dev_no_auth_enabled: isDevNoAuthAllowed(config)
         }, 200, corsHeaders);
+      }
+
+      if (url.pathname === "/.well-known/oauth-protected-resource") {
+        return jsonResponse(buildProtectedResourceMetadata(config, request.url), 200, corsHeaders);
+      }
+
+      if (url.pathname === "/.well-known/oauth-authorization-server") {
+        return jsonResponse(buildAuthorizationServerMetadata(config), 200, corsHeaders);
       }
 
       if (url.pathname !== "/mcp") {
@@ -44,7 +63,8 @@ export function createMcpHandler({ env = process.env, fetchImpl = fetch } = {}) 
       }
 
       const rpcRequest = await parseJson(request);
-      const auth = getAuthentication(request, config);
+      assertOAuthReady(config);
+      const auth = await authenticateRequest(request, config, logger, fetchImpl);
       enforceHttpAuthentication(rpcRequest, auth, config);
       const rpcResponse = await handleRpc(rpcRequest, toolRouter, logger, auth, config);
 
@@ -59,7 +79,8 @@ export function createMcpHandler({ env = process.env, fetchImpl = fetch } = {}) 
       logger.error("MCP request failed", {
         request_id: requestId,
         duration_ms: Date.now() - startedAt,
-        error: serializeError(error)
+        error: serializeError(error),
+        route: safeRoute(request.url)
       });
 
       return errorResponse(error, request, config);
@@ -96,10 +117,17 @@ async function handleRpc(rpcRequest, toolRouter, logger, auth, config) {
         }
 
         enforceToolAuthentication(name, auth, config);
+        if (auth.authenticated) {
+          assertToolPermission(name, auth);
+        }
 
-        logger.info("Calling MCP tool", { tool: name });
+        logger.info("Calling MCP tool", {
+          tool: name,
+          auth_mode: auth.mode,
+          subject_hash: hashIdentifier(auth.subject)
+        });
         const structuredContent = await toolRouter.callTool(name, args, {
-          demoOnly: !auth.authenticated && config.allowChatgptDevNoAuth
+          demoOnly: !auth.authenticated && isDevNoAuthAllowed(config)
         });
 
         return rpcResult(rpcRequest.id, {
@@ -136,50 +164,32 @@ async function handleRpc(rpcRequest, toolRouter, logger, auth, config) {
   }
 }
 
-function getAuthentication(request, config) {
-  const authorization = request.headers.get("authorization") || "";
-  const apiKeyHeader = request.headers.get("x-api-key") || "";
-  const bearer = authorization.toLowerCase().startsWith("bearer ")
-    ? authorization.slice(7).trim()
-    : "";
-
-  return {
-    authenticated: Boolean(config.mcpApiKey) && timingSafeEqual(bearer || apiKeyHeader, config.mcpApiKey),
-    usedApiKeyHeader: Boolean(apiKeyHeader),
-    usedBearer: Boolean(bearer)
-  };
-}
-
 function enforceHttpAuthentication(rpcRequest, auth, config) {
   if (auth.authenticated) return;
 
-  if (!config.mcpApiKey) {
-    throw new HttpError(500, "missing_mcp_api_key", "MCP_API_KEY is not configured.");
-  }
-
-  if (config.allowChatgptDevNoAuth && isChatgptDevNoAuthHandshake(rpcRequest)) {
+  if (isDevNoAuthAllowed(config) && isChatgptDevNoAuthHandshake(rpcRequest)) {
     return;
   }
 
-  if (config.allowChatgptDevNoAuth && rpcRequest?.method === "tools/call") {
+  if (isDevNoAuthAllowed(config) && rpcRequest?.method === "tools/call") {
     return;
   }
 
-  throw new HttpError(401, "unauthorized", "Invalid or missing MCP API key.");
+  throw new HttpError(401, "unauthorized", "Valid OAuth bearer token is required.");
 }
 
 function enforceToolAuthentication(toolName, auth, config) {
   if (auth.authenticated) return;
 
-  if (config.allowChatgptDevNoAuth && chatgptDevNoAuthToolNames.has(toolName)) {
+  if (isDevNoAuthAllowed(config) && chatgptDevNoAuthToolNames.has(toolName)) {
     return;
   }
 
   if (toolName === "create_follow_up_task") {
-    throw new HttpError(401, "write_tool_requires_api_key", "create_follow_up_task requires x-api-key authentication.");
+    throw new HttpError(401, "write_tool_requires_oauth", "create_follow_up_task requires OAuth authentication.");
   }
 
-  throw new HttpError(401, "tool_requires_api_key", `${toolName} requires x-api-key authentication.`);
+  throw new HttpError(401, "tool_requires_oauth", `${toolName} requires OAuth authentication.`);
 }
 
 function isChatgptDevNoAuthHandshake(rpcRequest) {
@@ -188,26 +198,6 @@ function isChatgptDevNoAuthHandshake(rpcRequest) {
     "notifications/initialized",
     "tools/list"
   ].includes(rpcRequest?.method);
-}
-
-function requireAuthentication(request, config) {
-  const auth = getAuthentication(request, config);
-
-  if (!auth.authenticated) {
-    throw new HttpError(401, "unauthorized", "Invalid or missing MCP API key.");
-  }
-}
-
-function timingSafeEqual(a, b) {
-  const left = new TextEncoder().encode(a);
-  const right = new TextEncoder().encode(b);
-  if (left.length !== right.length) return false;
-
-  let diff = 0;
-  for (let index = 0; index < left.length; index += 1) {
-    diff |= left[index] ^ right[index];
-  }
-  return diff === 0;
 }
 
 async function parseJson(request) {
@@ -224,7 +214,7 @@ function buildCorsHeaders(request, config) {
 
   return {
     "access-control-allow-origin": allowOrigin,
-    "access-control-allow-methods": "POST, OPTIONS",
+    "access-control-allow-methods": "GET, POST, OPTIONS",
     "access-control-allow-headers": "authorization, content-type, x-api-key",
     "access-control-max-age": "86400",
     "vary": "origin"
@@ -247,7 +237,13 @@ function errorResponse(error, request, config) {
   const code = error instanceof HttpError ? error.code : "internal_error";
   const message = error instanceof HttpError ? error.message : "Internal server error.";
 
-  return jsonResponse({ error: { code, message, details: error.details } }, status, corsHeaders);
+  const headers = { ...corsHeaders };
+  if (status === 401) {
+    const resource = config.publicBaseUrl || new URL(request.url).origin;
+    headers["www-authenticate"] = `Bearer resource_metadata="${resource}/.well-known/oauth-protected-resource"`;
+  }
+
+  return jsonResponse({ error: { code, message, details: error.details } }, status, headers);
 }
 
 function rpcResult(id, result) {
@@ -277,6 +273,38 @@ function serializeError(error) {
     name: error.name,
     message: error.message,
     stack: isDevelopment ? error.stack : undefined,
-    details: error.details
+    details: sanitizeLogValue(error.details)
   };
+}
+
+function safeRoute(url) {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return "unknown";
+  }
+}
+
+function hashIdentifier(value) {
+  if (!value) return null;
+  let hash = 0;
+  for (const char of String(value)) {
+    hash = ((hash << 5) - hash + char.charCodeAt(0)) | 0;
+  }
+  return `h${Math.abs(hash)}`;
+}
+
+function sanitizeLogValue(value) {
+  if (!value || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map(sanitizeLogValue);
+
+  const redacted = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (/token|secret|key|authorization|email|customer|order|lead/i.test(key)) {
+      redacted[key] = "[redacted]";
+    } else {
+      redacted[key] = sanitizeLogValue(item);
+    }
+  }
+  return redacted;
 }
