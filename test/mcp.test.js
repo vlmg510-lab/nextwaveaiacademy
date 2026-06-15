@@ -209,6 +209,7 @@ test("tools/list works with no auth only when ALLOW_CHATGPT_DEV_NO_AUTH=true", a
     "search_products",
     "read_courses",
     "search_course_modules",
+    "generate_customer_summary",
   ]);
 });
 
@@ -305,6 +306,75 @@ test("search_course_modules returns demo modules when real API credentials are m
 
   assert.equal(response.status, 200);
   assert.ok(titles.includes("Prompt Engineering for Creators"));
+});
+
+test("demo_customer_001 summary works in dev no-auth mode", async () => {
+  const handler = createMcpHandler({
+    env: devNoAuthEnv,
+    fetchImpl: async () => {
+      throw new Error("fetch should not be called for demo customer summary");
+    }
+  });
+  const response = await postRpc(handler, {
+    jsonrpc: "2.0",
+    id: 14,
+    method: "tools/call",
+    params: {
+      name: "generate_customer_summary",
+      arguments: {
+        customer_id: "demo_customer_001"
+      }
+    }
+  }, {});
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(body.result.structuredContent.customer.id, "demo_customer_001");
+  assert.equal(body.result.structuredContent.customer.status, "demo");
+});
+
+test("non-demo customer summary fails without OAuth in dev no-auth mode", async () => {
+  const handler = createMcpHandler({ env: devNoAuthEnv, fetchImpl: mockOAuthFetch({}) });
+  const response = await postRpc(handler, {
+    jsonrpc: "2.0",
+    id: 15,
+    method: "tools/call",
+    params: {
+      name: "generate_customer_summary",
+      arguments: {
+        customer_id: "real_customer_123"
+      }
+    }
+  }, {});
+  const body = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.equal(body.error.data.code, "tool_requires_oauth");
+});
+
+test("production still requires OAuth for demo customer summary", async () => {
+  const handler = createMcpHandler({
+    env: {
+      ...env,
+      ALLOW_CHATGPT_DEV_NO_AUTH: "true"
+    },
+    fetchImpl: mockOAuthFetch({})
+  });
+  const response = await postRpc(handler, {
+    jsonrpc: "2.0",
+    id: 16,
+    method: "tools/call",
+    params: {
+      name: "generate_customer_summary",
+      arguments: {
+        customer_id: "demo_customer_001"
+      }
+    }
+  }, {});
+  const body = await response.json();
+
+  assert.equal(response.status, 401);
+  assert.equal(body.error.code, "unauthorized");
 });
 
 test("generate_customer_summary uses fallback demo data only when authenticated and API credentials are missing", async () => {

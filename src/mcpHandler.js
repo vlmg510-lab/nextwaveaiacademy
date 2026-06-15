@@ -116,7 +116,7 @@ async function handleRpc(rpcRequest, toolRouter, logger, auth, config) {
           return rpcError(rpcRequest.id, -32602, "Tool name is required.");
         }
 
-        enforceToolAuthentication(name, auth, config);
+        enforceToolAuthentication(name, args, auth, config);
         if (auth.authenticated) {
           assertToolPermission(name, auth);
         }
@@ -178,8 +178,13 @@ function enforceHttpAuthentication(rpcRequest, auth, config) {
   throw new HttpError(401, "unauthorized", "Valid OAuth bearer token is required.");
 }
 
-function enforceToolAuthentication(toolName, auth, config) {
+function enforceToolAuthentication(toolName, args, auth, config) {
   if (auth.authenticated) return;
+
+  if (isDevNoAuthAllowed(config) && toolName === "generate_customer_summary") {
+    if (args?.customer_id === "demo_customer_001") return;
+    throw new HttpError(401, "tool_requires_oauth", "generate_customer_summary requires OAuth authentication for non-demo customers.");
+  }
 
   if (isDevNoAuthAllowed(config) && chatgptDevNoAuthToolNames.has(toolName)) {
     return;

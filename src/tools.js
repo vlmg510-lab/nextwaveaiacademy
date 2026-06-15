@@ -99,7 +99,8 @@ export const chatgptDevNoAuthToolNames = new Set([
   "read_products",
   "search_products",
   "read_courses",
-  "search_course_modules"
+  "search_course_modules",
+  "generate_customer_summary"
 ]);
 
 export const chatgptDevNoAuthToolDefinitions = toolDefinitions.filter((tool) => (
